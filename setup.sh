@@ -19,11 +19,14 @@ fi
 
 mkdir -p "$CONTAINER_DIR"
 
-# Bowtie2 indices of the genomes that 2_fastq_screen maps the reads to, and their fastq_screen.conf
+# Bowtie2 indices of the genomes that 2_fastq_screen maps the reads to, and their fastq_screen.conf.
+# Not fastq_screen --get_genomes: the server redirects its http address to a broken one
 if [[ -e "$CACHE_DIR/FastQ_Screen_Genomes/fastq_screen.conf" ]]; then
     echo "$CACHE_DIR/FastQ_Screen_Genomes exists; skipping"
 else
-    conda run -n scrnaseq fastq_screen --get_genomes --outdir "$CACHE_DIR"
+    wget -r --no-parent -R 'index.html*' --reject-regex '\?C=' -nH --cut-dirs=3 -P "$CACHE_DIR" \
+        https://www.bioinformatics.babraham.ac.uk/projects/fastq_screen/Genome_Data/FastQ_Screen_Genomes/
+    sed -i "s#\[FastQ_Screen_Genomes_Path\]#$CACHE_DIR/FastQ_Screen_Genomes#" "$CACHE_DIR/FastQ_Screen_Genomes/fastq_screen.conf"
 fi
 
 for def in containers/*/*.def; do
@@ -36,9 +39,10 @@ for def in containers/*/*.def; do
     # the .def copies lock.txt; an empty one means "no lock yet"
     touch "$recipe/lock.txt"
     echo "building $image from $def"
-    # host directories bound by default (e.g. SINGULARITY_BIND) do not exist inside the build
+    # host directories bound by default (e.g. SINGULARITY_BIND) do not exist inside the build;
+    # %post only runs pip, which needs no fakeroot command, and the host's one may need a newer glibc than the image
     (cd "$recipe" && env -u SINGULARITY_BIND -u APPTAINER_BIND \
-        apptainer build --fakeroot "$image.tmp" "$(basename "$def")")
+        apptainer build --fakeroot --ignore-fakeroot-command "$image.tmp" "$(basename "$def")")
     mv "$image.tmp" "$image"
     if [[ ! -s "$recipe/lock.txt" ]]; then
         apptainer run --app lock "$image" > "$recipe/lock.txt"

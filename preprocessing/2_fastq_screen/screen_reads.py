@@ -15,7 +15,7 @@ import pandas as pd
 import yaml
 
 SCREEN_DIR = Path("results/fastq_screen")
-# setup.sh downloads the genomes into the cache_dir of config.yaml with fastq_screen --get_genomes
+# setup.sh downloads the genomes into the cache_dir of config.yaml
 GENOMES_CONF = Path("FastQ_Screen_Genomes/fastq_screen.conf")
 
 
