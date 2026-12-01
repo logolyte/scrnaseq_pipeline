@@ -10,6 +10,9 @@ dependencies:
   - numpy=2.5.2
   - pandas
   - biopython
+  - multiqc
+  - colorcet
+  - fastq-screen=0.16.0
   - pip:
     # CPU-only PyTorch for CellAssign (cellassign.py); without this index pip
     # installs the CUDA build, which is several GB larger
@@ -33,3 +36,4 @@ dependencies:
     - scverse-misc==0.1.6
     - session-info2==0.4.2
     - zarr==3.3.0
+    - decoupler

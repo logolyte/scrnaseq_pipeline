@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pandas as pd
 import yaml
 
 PIPELINE_DIR = Path(__file__).resolve().parent
@@ -18,18 +19,20 @@ SCDOWNSTREAM = "nf-core/scdownstream -r d9264b35ed88b648baf157d76bd9b261344fb585
 # the Nextflow jobs run only the driver; the tasks are separate jobs
 SLURM_OPTIONS = {
     "scrnaseq": "--cpus-per-task=2 --mem=8G --time=72:00:00",
+    "fastq_screen": "--cpus-per-task=8 --mem=16G --time=24:00:00",
     "velocyto": "--cpus-per-task=2 --mem=8G --time=72:00:00",
     "prepare_scdownstream": "--cpus-per-task=1 --mem=8G --time=01:00:00",
     "scdownstream": "--cpus-per-task=2 --mem=8G --time=72:00:00",
     "cellassign": "--cpus-per-task=8 --mem=16G --time=24:00:00",
     "velocity_decontx": "--cpus-per-task=4 --mem=64G --time=24:00:00",
     "finalize": "--cpus-per-task=2 --mem=64G --time=04:00:00",
+    "qc_report": "--cpus-per-task=4 --mem=64G --time=04:00:00",
 }
 
 
 def write_params(launch_dir, step_params, run_params):
-    """Writes launch_dir/params.yaml: the step's params of every run plus the values of this run."""
-    params = yaml.safe_load(step_params.read_text()) | run_params
+    """Writes launch_dir/params.yaml: the params of the step in config.yaml plus the values of this run."""
+    params = step_params | run_params
     launch_dir.mkdir(parents=True, exist_ok=True)
     (launch_dir / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
 
@@ -107,9 +110,14 @@ def main():
         "star_index": reference["star_index"],
     }
     scrnaseq_dir = PIPELINE_DIR / "2_scrnaseq"
-    write_params(outdir / "scrnaseq", scrnaseq_dir / "params.yaml", scrnaseq_params)
+    write_params(outdir / "scrnaseq", config["scrnaseq_params"], scrnaseq_params)
     command = nextflow_command(SCRNASEQ, scrnaseq_dir / "scrnaseq.config")
     scrnaseq_job = submit("scrnaseq", command, outdir / "scrnaseq", [], outdir)
+
+    qc_report_after = []
+    if config["run_fastq_screen"]:
+        command = python_command("2_fastq_screen/screen_reads.py", outdir)
+        qc_report_after.append(submit("fastq_screen", command, outdir, [], outdir))
 
     command = python_command("3_scdownstream/prepare_scdownstream.py", outdir)
     prepare_job = submit("prepare_scdownstream", command, outdir, [scrnaseq_job], outdir)
@@ -120,12 +128,21 @@ def main():
         "outdir": str(outdir / "results" / "scdownstream"),
         "species": config["species"],
     }
-    write_params(outdir / "scdownstream", scdownstream_dir / "params.yaml", scdownstream_params)
+    cell_types = config["cell_types"]
+    if cell_types["celltypist"]:
+        scdownstream_params["celltypist_model"] = ",".join(cell_types["celltypist"])
+    celldex_references = outdir / "scdownstream" / "celldex_references.csv"
+    if cell_types["singler"]:
+        scdownstream_params["celldex_reference"] = str(celldex_references)
+    write_params(outdir / "scdownstream", config["scdownstream_params"], scdownstream_params)
+    if cell_types["singler"]:
+        # e.g. id,label,reference,version / hpca,label.main,hpca,2024-02-26
+        pd.DataFrame(cell_types["singler"]).to_csv(celldex_references, index=False)
     command = nextflow_command(SCDOWNSTREAM, scdownstream_dir / "scdownstream.config")
     scdownstream_job = submit("scdownstream", command, outdir / "scdownstream", [prepare_job], outdir)
 
     finalize_after = [scdownstream_job]
-    if config["marker_genes"]:
+    if cell_types["cellassign"]:
         command = python_command("4_cellassign/cellassign.py", outdir)
         finalize_after.append(submit("cellassign", command, outdir, [scdownstream_job], outdir))
     if config["run_velocyto"]:
@@ -133,10 +150,11 @@ def main():
         velocyto_params = scrnaseq_params | {
             "outdir": str(outdir / "results" / "velocyto"),
             "star_feature": "Gene Velocyto",
-            # the scrnaseq step already ran FastQC on the same FASTQs
+            # the scrnaseq step already ran FastQC and MultiQC on the same FASTQs
             "skip_fastqc": True,
+            "skip_multiqc": True,
         }
-        write_params(outdir / "velocyto", scrnaseq_dir / "params.yaml", velocyto_params)
+        write_params(outdir / "velocyto", config["scrnaseq_params"], velocyto_params)
         command = nextflow_command(SCRNASEQ, scrnaseq_dir / "scrnaseq.config")
         velocyto_job = submit("velocyto", command, outdir / "velocyto", [], outdir)
         # decontX of the velocyto counts needs the cells CellBender called in scdownstream
@@ -144,7 +162,10 @@ def main():
         finalize_after.append(submit("velocity_decontx", command, outdir, [velocyto_job, scdownstream_job], outdir))
 
     command = python_command("5_finalize/finalize_adata.py", outdir)
-    submit("finalize", command, outdir, finalize_after, outdir)
+    qc_report_after.append(submit("finalize", command, outdir, finalize_after, outdir))
+
+    command = python_command("6_qc_report/qc_report.py", outdir)
+    submit("qc_report", command, outdir, qc_report_after, outdir)
 
 
 if __name__ == "__main__":

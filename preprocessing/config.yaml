@@ -1,47 +1,98 @@
-# Settings of every preprocessing run.
-# curate_samples.py copies config.yaml into the output folder of each run.
+# Settings of a run. curate_samples.py copies this file into the outdir; every step reads that copy.
 
-# scdownstream --species, e.g. mouse or human; must match the reference
-species: mouse
-reference:
-  fasta: TODO        # the FASTA the STAR index was built from
-  gtf: TODO          # the GTF the STAR index was built from
-  star_index: TODO
+# ───────────── machine ─────────────
+slurm_account: TODO                     # Slurm account the jobs are charged to
+cache_dir: TODO                         # folder for Nextflow, container images and FastQ Screen genomes
 
-slurm_account: TODO
-cache_dir: TODO      # Nextflow home, singularity cache and the images setup.sh builds
+# ───────────── species ─────────────
+species: mouse                          # mouse or human. Must match the reference genome
+by_species:                             # gene lists and genomes of each species
+  mouse:                                # must match a value of species
+    stress_genes: []                    # dissociation stress genes for obs stress_score. Empty - no score
+    sex_genes: {female: [Xist], male: [Ddx3y, Eif2s3y, Kdm5d, Uty]}  # genes for the sex check
+    contaminant_genome: Human           # FastQ Screen genome whose reads mean contamination
+  human:                                # must match a value of species
+    stress_genes: []                    # dissociation stress genes for obs stress_score. Empty - no score
+    sex_genes: {female: [XIST], male: [RPS4Y1, DDX3Y, KDM5D, UTY, EIF1AY]}  # genes for the sex check
+    contaminant_genome: Mouse           # FastQ Screen genome whose reads mean contamination
 
-# samplesheet columns copied to obs of the final h5ad; a column the samplesheet lacks is skipped
-metadata_columns: [sample_title, sample_genotype, sample_sex, sample_age, sample_collection_date, instrument_model, flowcell]
+# ───────────── 1. curate ─────────────
+metadata_columns:                       # samplesheet columns copied to obs of the final h5ad
+  [sample_title, sample_genotype, sample_sex, sample_age, sample_collection_date, instrument_model, flowcell]
 
-# scdownstream's filters of every sample. Lenient on purpose: only empty droplets and debris are removed.
-# *_nmads: outliers by that many median absolute deviations per sample, 0 = off
-qc:
-  min_genes: 200
-  min_counts_cell: 200
-  min_cells: 0
-  min_counts_gene: 0
-  max_mito_percentage: 100
-  min_ribo_percentage: 0
-  max_hb_percentage: 100
-  log1p_total_counts_nmads: 0
-  log1p_n_genes_by_counts_nmads: 0
-  pct_counts_in_top_20_genes_nmads: 0
-  pct_counts_mt_nmads: 0
+modes:                                  # curate asks which one to use
+  sc:                                   # single-cell
+    star_feature: GeneFull_Ex50pAS      # STARsolo counting mode. Also counts intronic reads
+    qc: {max_mito_percentage: 15}       # replaces the same filter in qc of step 3
+  sn:                                   # single-nuclei
+    star_feature: GeneFull_Ex50pAS      # STARsolo counting mode. Also counts intronic reads
+    qc: {max_mito_percentage: 5}        # replaces the same filter in qc of step 3
 
-# curate_samples.py asks which of these modes to use; the qc of the mode overrides the values above.
-modes:
-  sc:
-    star_feature: GeneFull_Ex50pAS
-    qc:
-      max_mito_percentage: 15
-  sn:
-    star_feature: GeneFull_Ex50pAS
-    qc:
-      max_mito_percentage: 5
+# ───────────── 2. scrnaseq ─────────────
+reference:                              # STAR index and the FASTA and GTF it was built from
+  fasta: TODO                           # path
+  gtf: TODO                             # path
+  star_index: TODO                      # path
 
-# marker gene YAML for CellAssign, relative to preprocessing/; empty to skip cell types
-marker_genes: 4_cellassign/marker_gene_sets/mouse_glomerulus.yaml
+scrnaseq_params:                        # nf-core/scrnaseq params. Later steps rely on them
+  aligner: star                         # STARsolo aligns and counts the reads
+  skip_cellbender: true                 # true or false. True - CellBender runs later, in step 3
+  save_align_intermeds: false           # true or false. True - copies the BAM files to results/
 
-# true: a second scrnaseq run makes spliced/unspliced counts, corrected with decontX and added to the final h5ad
-run_velocyto: false
+# ───────────── 2. fastq_screen ─────────────
+run_fastq_screen: true                  # true or false
+
+fastq_screen_genomes:                   # genomes to map the reads to. DATABASE names in fastq_screen.conf
+  [Human, Mouse, Rat, Drosophila, Worm, Yeast, Arabidopsis, Ecoli, rRNA, MT, PhiX, Lambda, Vectors, Adapters]
+
+# ───────────── 3. scdownstream ─────────────
+qc:                                     # cell and gene filters of each sample
+  min_genes: 200                        # minimum genes per cell
+  min_counts_cell: 200                  # minimum UMI per cell
+  min_cells: 0                          # minimum cells a gene is found in. 0 - off
+  min_counts_gene: 0                    # minimum UMI per gene. 0 - off
+  max_mito_percentage: 100              # maximum % of mitochondrial UMI per cell. 100 - off
+  min_ribo_percentage: 0                # minimum % of ribosomal UMI per cell. 0 - off
+  max_hb_percentage: 100                # maximum % of hemoglobin UMI per cell. 100 - off
+  # *_nmads - removes cells this many median absolute deviations away from the sample median. 0 - off
+  log1p_total_counts_nmads: 0           # outliers in UMI per cell
+  log1p_n_genes_by_counts_nmads: 0      # outliers in genes per cell
+  pct_counts_in_top_20_genes_nmads: 0   # outliers in % of UMI in the 20 top genes
+  pct_counts_mt_nmads: 0                # outliers in % of mitochondrial UMI
+
+scdownstream_params:                    # nf-core/scdownstream params. Later steps rely on them
+  ambient_correction: decontx           # tool that removes ambient RNA
+  use_ambient_corrected_counts: true    # true or false. True - QC and analysis use the decontX counts
+  integration_methods: pca              # pca - plain PCA, no batch correction
+  normalization_method: log1p           # log1p or scran
+  neighbors_n_pcs: 30                   # PCs for the neighbour graph, UMAP and Leiden clusters
+  skip_liana: true                      # true or false. True - no cell-cell communication analysis (LIANA)
+  de_methods: ""                        # "" - no differential expression analysis
+  cell_cycle_scoring: false             # true or false. True - adds S and G2M phase scores to obs
+  doublet_removal: true                 # true or false. True - removes doublets, false - only scores them
+  empty_droplet_removal: cellbender     # cellbender or emptydrops. Tells cells from empty droplets
+  save_intermediates: true              # true or false. True - keeps the h5ad of every step in results/
+
+# ───────────── 4. cell types ─────────────
+cell_types:                             # cell type methods. Empty - the method does not run
+  cellassign: 4_cellassign/marker_gene_sets/mouse_glomerulus.yaml  # marker gene YAML, relative to preprocessing/
+  celltypist: []                        # CellTypist model names or paths to .pkl files
+  singler: []                           # celldex references as {id, label, reference, version}
+  main: cellassign                      # method whose labels are copied to obs cell_type
+
+# ───────────── 4. velocity_decontx ─────────────
+run_velocyto: false                     # true or false
+
+# ───────────── 6. qc_report ─────────────
+qc_report:                              # settings of the QC report
+  min_sex_share: 0.8                    # share of the sex genes' counts needed to call a sex. 0.5 to 1
+  flag_limits:                          # values beyond these are red in the Sample QC table
+    qc_removed_pct: {max: 70}           # % of cells removed by the qc filters
+    final_cells: {min: 1000}            # cells in the final h5ad
+  z_colour_limit: 6                     # z-score where the heatmap colours end
+  pseudobulk_min_cells: 20              # cells a sample needs in a cell type to enter its PCA
+  pseudobulk_min_samples: 6             # samples a cell type needs for a PCA. With fewer, R² is high by chance
+  pseudobulk_pct_variance: 70           # % of variance the kept PCs explain
+  top_genes: 2000                       # genes of the empty-droplet correlation and the pseudobulk PCA
+  umap_colors:                          # obs columns to colour the UMAPs by
+    [sample, cell_type, log1p_total_counts_raw, pct_counts_mt, doublet_score, ambient_fraction_removed, stress_score]
