@@ -114,7 +114,7 @@ def main():
     args = parser.parse_args()
 
     config = yaml.safe_load((args.outdir / "config.yaml").read_text())
-    markers_path = PREPROCESSING_DIR / config["marker_genes"]
+    markers_path = PREPROCESSING_DIR / config["cell_types"]["cellassign"]
     # {cell type: [genes]}, e.g. {"Podocyte": ["Nphs1", "Nphs2"]}
     markers = yaml.safe_load(markers_path.read_text())
     adata = anndata.read_h5ad(args.outdir / FINALIZED_H5AD)

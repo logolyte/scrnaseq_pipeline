@@ -4,10 +4,12 @@ and writes it to <outdir>/results/final/.
 
   X       log1p counts; layers raw_counts and ambient_corrected_decontx (with velocyto also spliced,
           unspliced, ambiguous and their _raw versions)
-  obs     adds doublet_score, ambient_fraction_removed, total_counts_raw, n_genes_by_counts_raw, cell_type,
-          cell_type_probability, velocity_contamination, the samplesheet metadata and protocol; drops scdownstream's
-          duplicate and placeholder columns
-  keys    scdownstream's names are shortened: leiden_<res>, X_umap, X_pca, var columns without 'deviance:'
+  obs     adds doublet_score, ambient_fraction_removed, total_counts_raw, n_genes_by_counts_raw, stress_score,
+          cellassign, cellassign_probability, cell_type (the cell_types main of config.yaml),
+          velocity_contamination, the samplesheet metadata and protocol;
+          drops scdownstream's duplicate and placeholder columns
+  keys    scdownstream's names are shortened: leiden_<res>, celltypist_<model>_per_cell, singler_<id>_per_cell,
+          X_umap, X_pca, var columns without 'deviance:'
   obsp    the kNN graph of the UMAP and Leiden clusters; uns['pipeline'] holds the settings and versions
 """
 
@@ -19,6 +21,7 @@ import subprocess
 from pathlib import Path
 
 import anndata
+import decoupler
 import h5py
 import numpy as np
 import pandas as pd
@@ -52,9 +55,19 @@ def rename_clustering(name):
     return f"leiden_{resolution}{rest}"
 
 
+def rename_annotation(name):
+    """Renames a cell type column of scdownstream: 'annotation:celltypist:Immune_All_Low:per_cell' ->
+    'celltypist_Immune_All_Low_per_cell', 'annotation:singler:hpca:per_cell:pruned' ->
+    'singler_hpca_per_cell_pruned'; other names stay."""
+    if not name.startswith("annotation:"):
+        return name
+    return name.removeprefix("annotation:").replace(":", "_")
+
+
 def rename_keys(adata):
     """Gives scdownstream's obs, uns, obsm and var keys simpler names."""
     adata.obs = adata.obs.rename(columns=rename_clustering)
+    adata.obs = adata.obs.rename(columns=rename_annotation)
     for old_name in list(adata.uns):
         new_name = rename_clustering(old_name)
         if new_name != old_name:
@@ -87,10 +100,7 @@ def add_neighbors(adata, path):
 def add_doublet_score(adata):
     """Keeps the scDblFinder score as obs['doublet_score'] and drops the other scDblFinder columns."""
     adata.obs["doublet_score"] = adata.obs["scDblFinder.score"]
-    scdblfinder_columns = []
-    for column in adata.obs.columns:
-        if column.lower().startswith("scdblfinder"):
-            scdblfinder_columns.append(column)
+    scdblfinder_columns = adata.obs.filter(regex="(?i)^scdblfinder").columns
     adata.obs = adata.obs.drop(columns=scdblfinder_columns)
 
 
@@ -106,7 +116,13 @@ def add_count_metrics(adata):
     adata.obs["ambient_fraction_removed"] = 1 - corrected_totals / raw_totals
 
 
-def add_cell_types(adata, cell_types_path):
+def add_stress_score(adata, stress_genes):
+    """Adds the AUCell score of the dissociation stress genes of each cell, from X, as obs['stress_score']."""
+    decoupler.mt.aucell(adata, pd.DataFrame({"source": "stress", "target": stress_genes}))
+    adata.obs["stress_score"] = adata.obsm.pop("score_aucell")["stress"].to_numpy()
+
+
+def add_cellassign(adata, cell_types_path):
     """Adds the CellAssign cell type and its probability to obs and the probabilities of all types to obsm."""
     table = pd.read_csv(cell_types_path, sep="\t", index_col="cell", dtype={"cell_type": str})
     if set(table.index) != set(adata.obs_names):
@@ -116,8 +132,8 @@ def add_cell_types(adata, cell_types_path):
     table = table.reindex(adata.obs_names)
     # one column per cell type after 'probability', in marker file order
     cell_type_names = list(table.columns[table.columns.get_loc("probability") + 1 :])
-    adata.obs["cell_type"] = pd.Categorical(table["cell_type"], categories=cell_type_names)
-    adata.obs["cell_type_probability"] = table["probability"].to_numpy(dtype=np.float64)
+    adata.obs["cellassign"] = pd.Categorical(table["cell_type"], categories=cell_type_names)
+    adata.obs["cellassign_probability"] = table["probability"].to_numpy(dtype=np.float64)
     adata.obsm["cellassign_probabilities"] = table[cell_type_names].astype(np.float64)
 
 
@@ -223,8 +239,13 @@ def main():
     add_neighbors(adata, args.outdir / NEIGHBORS_H5AD)
     add_doublet_score(adata)
     add_count_metrics(adata)
-    if config["marker_genes"]:
-        add_cell_types(adata, results / "cellassign" / "cell_types.tsv")
+    stress_genes = config["by_species"][config["species"]]["stress_genes"]
+    if stress_genes:
+        add_stress_score(adata, stress_genes)
+    if config["cell_types"]["cellassign"]:
+        add_cellassign(adata, results / "cellassign" / "cell_types.tsv")
+    # the cell types the QC report uses, e.g. those of obs['cellassign']
+    adata.obs["cell_type"] = adata.obs[config["cell_types"]["main"]]
     if config["run_velocyto"]:
         add_velocyto(adata, results / "velocyto_decontx")
     add_sample_metadata(adata, args.outdir / "samplesheet.csv")
