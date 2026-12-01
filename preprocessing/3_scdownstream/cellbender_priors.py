@@ -13,7 +13,6 @@ Warning codes of the 'warnings' column (details go to stderr):
   EMPTYDROPS_CALLS_EMPTIES   the lowest expected cell has < 2x the empty prior: EmptyDrops called empty droplets
   POOR_SEPARATION            cell prior < 3x empty prior: cells and empty droplets overlap; inspect the sample
   SECOND_EMPTY_PEAK          another non-cell peak is at least half as tall; the empty prior may be on the wrong one
-  LARGE_TOTAL                total_droplets > EmptyDrops cells + 60000: CellBender is slow and may run out of GPU memory
 """
 
 import sys
@@ -21,6 +20,8 @@ import sys
 import anndata
 import h5py
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
+from scipy.signal import find_peaks
 
 EXPECTED_FRACTION = 0.75
 MIN_UMI = 10  # barcodes below this are ignored when looking for the empty peak
@@ -33,7 +34,6 @@ MIN_CELL_TO_EMPTY = 3
 MIN_LAST_CELL_TO_EMPTY = 2
 SECOND_PEAK_HEIGHT = 0.5  # relative to the tallest peak
 SECOND_PEAK_DISTANCE = 0.3  # log10 units from the tallest peak
-LARGE_TOTAL_OFFSET = 60000
 CHUNK = 50_000_000  # matrix entries read at a time
 
 
@@ -67,12 +67,8 @@ def empty_peaks(umi):
         return []
     edges = np.arange(np.log10(MIN_UMI), x.max() + 2 * BIN_WIDTH, BIN_WIDTH)
     counts, _ = np.histogram(x, edges)
-    offsets = np.arange(-3 * SMOOTH_SIGMA, 3 * SMOOTH_SIGMA + 1)
-    kernel = np.exp(-0.5 * (offsets / SMOOTH_SIGMA) ** 2)
-    density = np.convolve(counts, kernel / kernel.sum(), mode="same")
-    peaks = [
-        i for i in range(1, len(density) - 1) if density[i] > density[i - 1] and density[i] >= density[i + 1]
-    ]
+    density = gaussian_filter1d(counts.astype(float), SMOOTH_SIGMA, mode="constant", truncate=3)
+    peaks, _ = find_peaks(density)
     centres = (edges[:-1] + edges[1:]) / 2
     return sorted(((10 ** centres[i], density[i]) for i in peaks), key=lambda p: -p[1])
 
@@ -87,9 +83,6 @@ def choose_priors(sample, barcodes, umi, called):
 
     is_called = barcodes.isin(called)
     n_emptydrops = len(called)
-    if n_emptydrops == 0:
-        raise ValueError(f"{sample}: EmptyDrops called no cells")
-
     expected_cells = int(round(EXPECTED_FRACTION * n_emptydrops))
     sorted_umi = np.sort(umi)[::-1]
 
@@ -127,20 +120,11 @@ def choose_priors(sample, barcodes, umi, called):
             )
     if method == "fallback":
         total_droplets = n_emptydrops + FALLBACK_OFFSET
-    total_droplets = min(total_droplets, len(umi))
-
-    if total_droplets > n_emptydrops + LARGE_TOTAL_OFFSET:
-        warn(
-            "LARGE_TOTAL",
-            f"total_droplets {total_droplets} is more than EmptyDrops cells + "
-            f"{LARGE_TOTAL_OFFSET}; CellBender will be slow and may run out of "
-            f"GPU memory",
-        )
 
     # What CellBender will compute from these (cellbender.remove_background.data.priors)
-    cell_prior = float(np.exp(np.mean(np.log(np.maximum(sorted_umi[:expected_cells], 1)))))
+    cell_prior = float(np.exp(np.mean(np.log(sorted_umi[:expected_cells]))))
     window = sorted_umi[max(expected_cells, total_droplets - EMPTY_PRIOR_WINDOW) : total_droplets]
-    empty_prior = float(np.median(window)) if len(window) else float("nan")
+    empty_prior = float(np.median(window))
     last_expected_umi = float(sorted_umi[expected_cells - 1])
 
     if last_expected_umi < MIN_LAST_CELL_TO_EMPTY * empty_prior:
@@ -150,7 +134,7 @@ def choose_priors(sample, barcodes, umi, called):
             f"less than {MIN_LAST_CELL_TO_EMPTY}x the empty prior ({empty_prior:.0f}); "
             f"EmptyDrops may have called many empty droplets as cells",
         )
-    if not cell_prior >= MIN_CELL_TO_EMPTY * empty_prior:
+    if cell_prior < MIN_CELL_TO_EMPTY * empty_prior:
         warn(
             "POOR_SEPARATION",
             f"cell prior {cell_prior:.0f} is less than {MIN_CELL_TO_EMPTY}x "
