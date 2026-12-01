@@ -1,8 +1,14 @@
 # Settings of a run. curate_samples.py copies this file into the outdir; every step reads that copy.
 
 # ───────────── machine ─────────────
-slurm_account: TODO                     # Slurm account the jobs are charged to
+slurm_account: TODO                     # Slurm account the jobs are charged to. "" - none, for Slurm without accounting
 cache_dir: TODO                         # folder for Nextflow, container images and FastQ Screen genomes
+partition: smp                          # Slurm partition of the jobs. sinfo -s lists the partitions
+max_cpus:                               # CPUs a Nextflow task takes at most; STAR takes this many. Empty - all CPUs of the largest node
+max_memory_gb:                          # GB of memory a Nextflow task takes at most. Empty - all memory of the largest node
+cellbender_on_gpu: true                 # true or false. False - CellBender runs on CPU, many times slower
+gpu_partition: gpu                      # Slurm partition of CellBender on GPU. Empty - partition
+gpus: h100_1g.12gb:1                    # GPU of CellBender as type:count, e.g. a100:1. Empty - one GPU of any type
 
 # ───────────── species ─────────────
 species: mouse                          # mouse or human. Must match the reference genome

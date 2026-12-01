@@ -38,7 +38,7 @@ Each job starts when the jobs it needs have finished, so you can start the next 
 
 Do this once, from the repository root:
 
-1. Fill in the TODOs of `preprocessing/config.yaml`.
+1. Fill in the TODOs of `preprocessing/config.yaml` and set its Slurm partitions and GPU to those of your cluster.
 2. Create the conda environment `scrnaseq`, download the genomes of FastQ Screen into `<cache_dir>/FastQ_Screen_Genomes/`
    and build our container image into `<cache_dir>/containers/`:
    ```bash

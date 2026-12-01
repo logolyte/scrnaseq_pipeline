@@ -30,28 +30,51 @@ SLURM_OPTIONS = {
 }
 
 
-def write_params(launch_dir, step_params, run_params):
-    """Writes launch_dir/params.yaml: the params of the step in config.yaml plus the values of this run."""
-    params = step_params | run_params
-    launch_dir.mkdir(parents=True, exist_ok=True)
-    (launch_dir / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
+def largest_node(partition, field):
+    """Returns the largest value of a sinfo field over the nodes of a Slurm partition,
+    e.g. of '%c', the CPUs, or of '%m', the memory in MB."""
+    result = subprocess.run(
+        ["sinfo", "--noheader", "--Node", f"--partition={partition}", f"--format={field}"],
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    # one line per node, e.g. '56'
+    return max(int(value) for value in result.stdout.split())
 
 
-def nextflow_command(pipeline, config):
-    """Builds the command that runs a Nextflow pipeline from its launch folder."""
-    return f"nextflow run {pipeline} -profile singularity,gpu -c {config} -params-file params.yaml -resume"
+def job_variables(config, outdir):
+    """Returns the environment variables that the jobs inherit and that submit, Nextflow and the .config files read.
+    An empty Slurm setting of config.yaml takes all there is: the CPUs and memory of the largest node,
+    one GPU of any type, in the partition of the jobs."""
+    cache_dir = Path(config["cache_dir"])
+    partition = config["partition"]
+    variables = {
+        "NXF_HOME": str(cache_dir / "nextflow"),
+        "NXF_SINGULARITY_CACHEDIR": str(cache_dir / "singularity_cache"),
+        "APPTAINER_CACHEDIR": str(cache_dir / "apptainer_cache"),
+        "NXF_OPTS": "-Xms1g -Xmx4g",
+        "CONTAINER_DIR": str(cache_dir / "containers"),
+        "CELLBENDER_PRIORS": str(outdir / "scdownstream" / "cellbender_priors.tsv"),
+        # not SBATCH_PARTITION: it would override the GPU partition that Nextflow gives CellBender
+        "PARTITION": partition,
+        "MAX_CPUS": str(config["max_cpus"] or largest_node(partition, "%c")),
+        "MAX_MEMORY_GB": str(config["max_memory_gb"] or largest_node(partition, "%m") // 1024),
+        "GPU_PARTITION": config["gpu_partition"] or partition,
+        # CellBender uses only one GPU
+        "GPUS": config["gpus"] or "1",
+    }
+    # sbatch charges every job to SBATCH_ACCOUNT, the jobs Nextflow submits too
+    if config["slurm_account"]:
+        variables["SBATCH_ACCOUNT"] = config["slurm_account"]
+    return variables
 
 
-def python_command(script, outdir):
-    """Builds the command that runs one of our Python steps on the output folder."""
-    return f"{sys.executable} {PIPELINE_DIR / script} {outdir}"
-
-
-def submit(step, command, launch_dir, after, outdir):
+def submit(step, command, launch_dir, outdir, after):
     """Submits a step that starts once the jobs in `after` have succeeded and returns its job ID."""
     options = [
         "--parsable",
-        "--partition=smp",
+        f"--partition={os.environ['PARTITION']}",
         f"--job-name={step}",
         f"--chdir={launch_dir}",
         f"--output={outdir / 'slurm_logs' / step}_%j.log",
@@ -63,6 +86,27 @@ def submit(step, command, launch_dir, after, outdir):
     job_id = result.stdout.strip()
     print(f"{step}: {job_id}")
     return job_id
+
+
+def submit_python(step, script, outdir, after):
+    """Submits one of our Python steps, e.g. '5_finalize/finalize_adata.py', on the outdir and returns its job ID."""
+    command = f"{sys.executable} {PIPELINE_DIR / script} {outdir}"
+    return submit(step, command, outdir, outdir, after)
+
+
+def submit_nextflow(step, pipeline, config_file, params, outdir, after, on_gpu=False):
+    """Writes the params to outdir/<step>/params.yaml and submits the Nextflow pipeline from that folder,
+    with our config_file, e.g. '2_scrnaseq/scrnaseq.config'; returns its job ID.
+    The gpu profile makes CellBender use a GPU."""
+    launch_dir = outdir / step
+    launch_dir.mkdir(parents=True, exist_ok=True)
+    (launch_dir / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
+    profile = "singularity,gpu" if on_gpu else "singularity"
+    command = (
+        f"nextflow run {pipeline} -profile {profile} -c {PIPELINE_DIR / config_file} "
+        "-params-file params.yaml -resume"
+    )
+    return submit(step, command, launch_dir, outdir, after)
 
 
 def main():
@@ -84,66 +128,54 @@ def main():
     if args.mode and args.mode != config["mode"]:
         raise ValueError(f"--mode {args.mode}, but the run in {outdir} was started with mode {config['mode']}")
 
-    # the jobs inherit this environment; Nextflow and the .config files read these variables
-    cache_dir = Path(config["cache_dir"])
-    os.environ.update({
-        "NXF_HOME": str(cache_dir / "nextflow"),
-        "NXF_SINGULARITY_CACHEDIR": str(cache_dir / "singularity_cache"),
-        "APPTAINER_CACHEDIR": str(cache_dir / "apptainer_cache"),
-        "CONTAINER_DIR": str(cache_dir / "containers"),
-        "NXF_OPTS": "-Xms1g -Xmx4g",
-        "SBATCH_ACCOUNT": config["slurm_account"],
-        "CELLBENDER_PRIORS": str(outdir / "scdownstream" / "cellbender_priors.tsv"),
-    })
+    os.environ.update(job_variables(config, outdir))
     for variable in ["NXF_HOME", "NXF_SINGULARITY_CACHEDIR", "APPTAINER_CACHEDIR"]:
         Path(os.environ[variable]).mkdir(parents=True, exist_ok=True)
     (outdir / "slurm_logs").mkdir(exist_ok=True)
 
-    reference = config["reference"]
-    scrnaseq_params = {
+    # config['reference'] holds the params fasta, gtf and star_index
+    scrnaseq_params = config["scrnaseq_params"] | config["reference"] | {
         "input": str(outdir / "samplesheet.csv"),
         "outdir": str(outdir / "results" / "starsolo"),
         "protocol": config["protocol"],
         "star_feature": config["modes"][config["mode"]]["star_feature"],
-        "fasta": reference["fasta"],
-        "gtf": reference["gtf"],
-        "star_index": reference["star_index"],
     }
-    scrnaseq_dir = PIPELINE_DIR / "2_scrnaseq"
-    write_params(outdir / "scrnaseq", config["scrnaseq_params"], scrnaseq_params)
-    command = nextflow_command(SCRNASEQ, scrnaseq_dir / "scrnaseq.config")
-    scrnaseq_job = submit("scrnaseq", command, outdir / "scrnaseq", [], outdir)
+    scrnaseq_job = submit_nextflow("scrnaseq", SCRNASEQ, "2_scrnaseq/scrnaseq.config", scrnaseq_params, outdir, [])
 
     qc_report_after = []
     if config["run_fastq_screen"]:
-        command = python_command("2_fastq_screen/screen_reads.py", outdir)
-        qc_report_after.append(submit("fastq_screen", command, outdir, [], outdir))
+        qc_report_after.append(submit_python("fastq_screen", "2_fastq_screen/screen_reads.py", outdir, []))
 
-    command = python_command("3_scdownstream/prepare_scdownstream.py", outdir)
-    prepare_job = submit("prepare_scdownstream", command, outdir, [scrnaseq_job], outdir)
+    prepare_job = submit_python(
+        "prepare_scdownstream", "3_scdownstream/prepare_scdownstream.py", outdir, [scrnaseq_job]
+    )
 
-    scdownstream_dir = PIPELINE_DIR / "3_scdownstream"
-    scdownstream_params = {
+    cell_types = config["cell_types"]
+    scdownstream_params = config["scdownstream_params"] | {
         "input": str(outdir / "scdownstream" / "samplesheet.csv"),
         "outdir": str(outdir / "results" / "scdownstream"),
         "species": config["species"],
     }
-    cell_types = config["cell_types"]
     if cell_types["celltypist"]:
         scdownstream_params["celltypist_model"] = ",".join(cell_types["celltypist"])
-    celldex_references = outdir / "scdownstream" / "celldex_references.csv"
     if cell_types["singler"]:
-        scdownstream_params["celldex_reference"] = str(celldex_references)
-    write_params(outdir / "scdownstream", config["scdownstream_params"], scdownstream_params)
-    if cell_types["singler"]:
+        celldex_references = outdir / "scdownstream" / "celldex_references.csv"
+        celldex_references.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(cell_types["singler"]).to_csv(celldex_references, index=False)
-    command = nextflow_command(SCDOWNSTREAM, scdownstream_dir / "scdownstream.config")
-    scdownstream_job = submit("scdownstream", command, outdir / "scdownstream", [prepare_job], outdir)
+        scdownstream_params["celldex_reference"] = str(celldex_references)
+    scdownstream_job = submit_nextflow(
+        "scdownstream",
+        SCDOWNSTREAM,
+        "3_scdownstream/scdownstream.config",
+        scdownstream_params,
+        outdir,
+        [prepare_job],
+        on_gpu=config["cellbender_on_gpu"],
+    )
 
     finalize_after = [scdownstream_job]
     if cell_types["cellassign"]:
-        command = python_command("4_cellassign/cellassign.py", outdir)
-        finalize_after.append(submit("cellassign", command, outdir, [scdownstream_job], outdir))
+        finalize_after.append(submit_python("cellassign", "4_cellassign/cellassign.py", outdir, [scdownstream_job]))
     if config["run_velocyto"]:
         # the same scrnaseq run, counting spliced and unspliced reads
         velocyto_params = scrnaseq_params | {
@@ -153,18 +185,15 @@ def main():
             "skip_fastqc": True,
             "skip_multiqc": True,
         }
-        write_params(outdir / "velocyto", config["scrnaseq_params"], velocyto_params)
-        command = nextflow_command(SCRNASEQ, scrnaseq_dir / "scrnaseq.config")
-        velocyto_job = submit("velocyto", command, outdir / "velocyto", [], outdir)
+        velocyto_job = submit_nextflow("velocyto", SCRNASEQ, "2_scrnaseq/scrnaseq.config", velocyto_params, outdir, [])
         # decontX of the velocyto counts needs the cells CellBender called in scdownstream
-        command = python_command("4_velocity_decontx/velocity_decontx.py", outdir)
-        finalize_after.append(submit("velocity_decontx", command, outdir, [velocyto_job, scdownstream_job], outdir))
+        decontx_job = submit_python(
+            "velocity_decontx", "4_velocity_decontx/velocity_decontx.py", outdir, [velocyto_job, scdownstream_job]
+        )
+        finalize_after.append(decontx_job)
 
-    command = python_command("5_finalize/finalize_adata.py", outdir)
-    qc_report_after.append(submit("finalize", command, outdir, finalize_after, outdir))
-
-    command = python_command("6_qc_report/qc_report.py", outdir)
-    submit("qc_report", command, outdir, qc_report_after, outdir)
+    qc_report_after.append(submit_python("finalize", "5_finalize/finalize_adata.py", outdir, finalize_after))
+    submit_python("qc_report", "6_qc_report/qc_report.py", outdir, qc_report_after)
 
 
 if __name__ == "__main__":
