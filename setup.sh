@@ -1,12 +1,14 @@
 #!/bin/bash
 # One-time setup after cloning: bash setup.sh <cache_dir of preprocessing/config.yaml>
-# Creates the conda environment "scrnaseq" from envs/scrnaseq.yml and builds every
-# containers/<name>/<image>.def into <cache_dir>/containers/<image>.sif.
+# Creates the conda environment "scrnaseq" from envs/scrnaseq.yml, downloads the genomes of FastQ Screen
+# into <cache_dir>/FastQ_Screen_Genomes/ and builds every containers/<name>/<image>.def
+# into <cache_dir>/containers/<image>.sif.
 # Safe to rerun: it skips what already exists. To rebuild an image, delete its .sif first.
 set -euo pipefail
 
-# absolute path, because the builds below run inside each recipe folder
-CONTAINER_DIR="$(realpath "$1")/containers"
+# absolute paths, because the builds below run inside each recipe folder
+CACHE_DIR="$(realpath "$1")"
+CONTAINER_DIR="$CACHE_DIR/containers"
 cd "$(dirname "$0")"
 
 if conda env list | awk '{print $1}' | grep -qx scrnaseq; then
@@ -16,6 +18,14 @@ else
 fi
 
 mkdir -p "$CONTAINER_DIR"
+
+# Bowtie2 indices of the genomes that 2_fastq_screen maps the reads to, and their fastq_screen.conf
+if [[ -e "$CACHE_DIR/FastQ_Screen_Genomes/fastq_screen.conf" ]]; then
+    echo "$CACHE_DIR/FastQ_Screen_Genomes exists; skipping"
+else
+    conda run -n scrnaseq fastq_screen --get_genomes --outdir "$CACHE_DIR"
+fi
+
 for def in containers/*/*.def; do
     recipe=$(dirname "$def")
     image="$CONTAINER_DIR/$(basename "$def" .def).sif"
