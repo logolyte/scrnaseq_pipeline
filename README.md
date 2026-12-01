@@ -4,32 +4,52 @@ Takes list of single-cell/single-nuclei GEO ids or in-house FASTQs to a preproce
 
 Works on in-house data and on public GEO datasets.
 
-Built on nf-core/fetchngs, nf-core/scrnaseq (STARsolo) and nf-core/scdownstream (CellBender, decontX, scDblFinder), with CellAssign for cell types.
+Built on nf-core/fetchngs, nf-core/scrnaseq (STARsolo) and nf-core/scdownstream (CellBender, decontX, scDblFinder),
+with CellAssign, CellTypist or SingleR for cell types and a MultiQC report of the sample QC.
 
 ## Steps
 
 ```mermaid
 flowchart LR
-    GEO["GEO ids<br/>ids.csv"] -->|"fetchngs +<br/>organize_fetchngs.py"| SHEET["samplesheet.csv<br/>+ R1/R2 FASTQs"]
-    INHOUSE["in-house FASTQs"] -->|"samplesheet<br/>written by hand"| SHEET
-    SHEET -->|"run_pipeline.py:<br/>choose samples, sc or sn"| JOBS["Slurm jobs<br/>scrnaseq → scdownstream<br/>→ CellAssign"]
-    JOBS --> H5AD["final h5ad<br/>with cell types"]
+    geo["List of public GEO series<br/>(GSE ids in ids.csv)"]
+    fetched["FASTQ files and metadata of all GEO series"]
+    inhouse["In-house FASTQ files"]
+    sheet["Samplesheet of one dataset<br/>(samplesheet.csv)"]
+
+    geo -->|"Download with nf-core/fetchngs"| fetched
+    fetched -->|"Choose R1 and R2 of each sample<br/>and sort them by GSE with organize_fetchngs.py"| sheet
+    inhouse -->|"Write the samplesheet by hand"| sheet
+
+    subgraph jobs ["Slurm jobs"]
+        direction TB
+        align["Align the reads and count them per gene and cell<br/>(STARsolo in nf-core/scrnaseq)"]
+        clean["Call cells, remove ambient RNA and doublets, cluster<br/>(nf-core/scdownstream)"]
+        types["Assign cell types<br/>(CellAssign, CellTypist, SingleR)"]
+        finalize["Collect all results in one AnnData<br/>(results/final/merged.h5ad)"]
+        report["Check the samples for metadata errors and hidden batches<br/>(results/qc_report/qc_report.html)"]
+        align --> clean --> types --> finalize --> report
+    end
+
+    sheet -->|"Start the run with run_pipeline.py"| jobs
 ```
 
-1. `bash setup.sh <cache_dir>` (conda environment `scrnaseq` and our container images).
-2. Fill in the TODOs in `preprocessing/config.yaml` and `public_data/config.yaml`
-3. **Public data only:** download GEO studies with fetchngs and sort the FASTQs into one folder per GSE with a samplesheet → [public_data/README.md](public_data/README.md).
-4. **Public and in-house data:** `python preprocessing/run_pipeline.py <samplesheet.csv> <outdir>`: choose the samples and sc/sn, then the steps run as Slurm jobs → [preprocessing/README.md](preprocessing/README.md).
-5. **Result:** `<outdir>/results/final/<name>.h5ad`.
+## How to start
+
+1. `bash setup.sh <cache_dir>`: creates the conda environment `scrnaseq`, downloads the FastQ Screen genomes
+   and builds our CellBender image.
+2. Fill in the TODOs in `preprocessing/config.yaml`.
+3. **Public data only:** download GEO studies with `nf-core/fetchngs` and sort the FASTQs into one folder per GSE with a samplesheet → [public_data/README.md](public_data/README.md).
+4. **Public and in-house data:** `python preprocessing/run_pipeline.py <samplesheet.csv> <outdir>`: choose the samples and their mode (sc or sn), then the steps run as Slurm jobs → [preprocessing/README.md](preprocessing/README.md).
+5. **Result:** `<outdir>/results/final/merged.h5ad` and the QC report `<outdir>/results/qc_report/qc_report.html`.
 
 ## Files
 
 ```
 scrnaseq_pipeline/
-├── setup.sh                  creates the conda environment, builds the container image
+├── setup.sh                  creates the conda environment, downloads the FastQ Screen genomes, builds the container image
 ├── envs/                     conda environment scrnaseq
 ├── containers/               custom image of CellBender
-├── public_data/              fetchs and organises public sc/sn datasets
+├── public_data/              fetches and organises public sc/sn datasets
 └── preprocessing/            preprocess FASTQ files into final h5ad
 ```
 

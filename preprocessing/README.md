@@ -4,32 +4,34 @@ Turns one samplesheet of FASTQs into a preprocessed AnnData with cell types.
 The steps run as a chain of Slurm jobs.
 It works on in-house data and on the samplesheets written by `public_data/`.
 
-```
-samplesheet.csv                      one row per sequencing run: sample, fastq_1, fastq_2, protocol, metadata
-   │
-   │  1_curate: you choose the samples and the mode (sc or sn)
-   ▼
-<outdir>/samplesheet.csv             the runs of the chosen samples
-<outdir>/config.yaml                 a copy of config.yaml with your choices; every later step reads it
-   │
-   │  2_scrnaseq: STARsolo counts the reads per gene and cell barcode
-   ▼
-results/starsolo/                    one count matrix per sample
-   │
-   │  3_scdownstream: finds the cells, removes ambient RNA and doublets, then PCA, UMAP and clusters
-   ▼
-results/scdownstream/                one h5ad with all samples
-   │
-   │  4_cellassign: cell types from marker genes
-   ▼
-results/cellassign/                  the cell type of every cell
-   │
-   │  5_finalize: puts everything into one file
-   ▼
-results/final/merged.h5ad            the result
+```mermaid
+flowchart LR
+    sheet["Samplesheet of one dataset<br/>(samplesheet.csv)"]
+    run["Chosen samples and settings of the run<br/>(outdir/samplesheet.csv, outdir/config.yaml)"]
+
+    subgraph jobs ["Slurm jobs submitted by run_pipeline.py"]
+        counts["Count matrix of each sample<br/>(results/starsolo/)"]
+        screen["Genomes the reads map to<br/>(results/fastq_screen/)"]
+        cells["One AnnData of all samples<br/>(results/scdownstream/)"]
+        cellassign["Cell type of every cell<br/>(results/cellassign/)"]
+        velocity["Spliced and unspliced counts<br/>(results/velocyto_decontx/)"]
+        h5ad["Final AnnData<br/>(results/final/merged.h5ad)"]
+        report["QC report<br/>(results/qc_report/qc_report.html)"]
+    end
+
+    sheet -->|"Choose the samples and the mode<br/>(1_curate)"| run
+    run -->|"Align and count the reads<br/>with STARsolo in nf-core/scrnaseq<br/>(2_scrnaseq)"| counts
+    run -->|"Screen the reads for other species<br/>with FastQ Screen<br/>(2_fastq_screen, optional)"| screen
+    counts -->|"Run nf-core/scdownstream (3_scdownstream):<br/>1. call cells with CellBender<br/>2. remove ambient RNA with decontX<br/>3. filter cells by QC<br/>4. remove doublets with scDblFinder<br/>5. label cell types with CellTypist and SingleR<br/>6. merge the samples, PCA, UMAP, clusters"| cells
+    cells -->|"Assign cell types with CellAssign<br/>(4_cellassign, optional)"| cellassign
+    cells -->|"Count spliced and unspliced reads,<br/>remove ambient RNA with decontX<br/>(4_velocity_decontx, optional)"| velocity
+    cells -->|"Collect everything in one file<br/>(5_finalize)"| h5ad
+    cellassign -->|"Add"| h5ad
+    velocity -->|"Add"| h5ad
+    h5ad -->|"Check the samples for metadata errors<br/>and hidden batches (6_qc_report)"| report
+    screen -->|"Add"| report
 ```
 
-`run_pipeline.py` submits steps 2–5 as Slurm jobs and returns.
 Each job starts when the jobs it needs have finished, so you can start the next dataset right away with another outdir.
 
 ## 1. Set up
@@ -37,7 +39,8 @@ Each job starts when the jobs it needs have finished, so you can start the next 
 Do this once, from the repository root:
 
 1. Fill in the TODOs of `preprocessing/config.yaml`.
-2. Create the conda environment `scrnaseq` and build our container image into `<cache_dir>/containers/`:
+2. Create the conda environment `scrnaseq`, download the genomes of FastQ Screen into `<cache_dir>/FastQ_Screen_Genomes/`
+   and build our container image into `<cache_dir>/containers/`:
    ```bash
    bash setup.sh <cache_dir of config.yaml>
    ```
@@ -45,7 +48,7 @@ Do this once, from the repository root:
 The only image we build ourselves is CellBender 0.4.0 (`containers/cellbender/`).
 The image that comes with nf-core/scdownstream has CellBender 0.3.2, which does not run on H100 GPUs.
 
-## 2. Write the samplesheet
+## 2. Write the samplesheet (if using in-house data)
 
 Write one row per sequencing run.
 Runs of the same sample have the same `sample` name and must have the same protocol and metadata.
@@ -66,28 +69,24 @@ The columns you list in `metadata_columns` of `config.yaml` are copied to obs of
 
 ## 3. Start a run
 
-On the login node, with the `scrnaseq` environment active:
+1. Activate the environment: `conda activate scrnaseq`.
+2. From the repository root, run:
+   ```bash
+   python preprocessing/run_pipeline.py <samplesheet.csv> <outdir>
+   ```
+3. The script shows the samples with their metadata and asks which samples to analyse and in which mode:
 
-```bash
-python preprocessing/run_pipeline.py <samplesheet.csv> <outdir>
-```
-
-The script shows the samples with their metadata and asks:
-
-| question | answer | meaning |
-|---|---|---|
-| Samples | `1,3,5`, `1-5` | take these samples |
-| | Enter | take all samples |
-| Take GSM1, GSM2? | Enter | yes |
-| | anything else | choose again |
-| Mode (sc, sn) | `sc` / `sn` | cells or nuclei; each mode has its own settings under `modes` in `config.yaml` |
+   | question | answer | meaning |
+   |---|---|---|
+   | Samples | `1,3,5`, `1-5` | take these samples |
+   | | Enter | take all samples |
+   | Take GSM1, GSM2? | Enter | yes |
+   | | anything else | choose again |
+   | Mode (sc, sn) | `sc` / `sn` | cells or nuclei; each mode has its own settings under `modes` in `config.yaml` |
 
 To skip the questions, add `--mode sc` or `--mode sn`. The run then takes all samples of the samplesheet.
 
 The script then submits the jobs and prints their IDs. The log of each step is in `<outdir>/slurm_logs/`.
-
-If a run fails, fix the problem and run the same command again.
-It does not ask the questions again, and the Nextflow steps continue where they stopped.
 
 Each run has its own copy of `config.yaml`, so later edits of `preprocessing/config.yaml` do not change a run that has already started.
 The code is different: every job reads it when it starts, so do not change the repository while jobs are waiting in the queue.
@@ -102,9 +101,11 @@ The code is different: every job reads it when it starts, so do not change the r
 ├── scrnaseq/, scdownstream/         Nextflow launch folders with work/ (delete them when the run is done)
 └── results/
     ├── starsolo/                    STARsolo output and the count matrices of each sample
+    ├── fastq_screen/                FastQ Screen of each sample and fastq_screen.conf with the genomes
     ├── scdownstream/                QC report, plots and tables of nf-core/scdownstream
     ├── cellassign/                  cell_types.tsv: the cell type and its probability for every cell
-    └── final/merged.h5ad            the final AnnData
+    ├── final/merged.h5ad            the final AnnData
+    └── qc_report/qc_report.html     the QC report; open this first
 ```
 
 The final h5ad contains:
@@ -114,7 +115,8 @@ The final h5ad contains:
 | `X` | normalised counts (log1p) |
 | `layers['raw_counts']` | the counts from STARsolo |
 | `layers['ambient_corrected_decontx']` | the counts after decontX removed ambient RNA; all analysis steps use these |
-| `obs` | QC metrics, `doublet_score`, `ambient_fraction_removed`, the clusters `leiden_0.25`, `leiden_0.5` and `leiden_1.0`, `cell_type`, `cell_type_probability`, `protocol` (the 10x chemistry) and your metadata columns |
+| `layers['spliced']`, `['unspliced']`, `['ambiguous']` | only with `run_velocyto: true`: velocyto counts after decontX, the same three with `_raw` before it, and `obs['velocity_contamination']` |
+| `obs` | QC metrics, `doublet_score`, `ambient_fraction_removed`, `stress_score` (only with `stress_genes`), the clusters `leiden_0.25`, `leiden_0.5` and `leiden_1.0`, `protocol` (the 10x chemistry), your metadata columns and the cell types: `cell_type` (a copy of the column in `cell_types: main`), `cellassign` and `cellassign_probability`, `celltypist_<model>_per_cell` and its `_confidence`, `singler_<id>_per_cell` and its `_pruned` labels, and the majority label of each cluster, e.g. `celltypist_<model>_aggregated_…` |
 | `obsm` | `X_pca`, `X_umap` and `cellassign_probabilities` (the probability of every cell type) |
 | `obsp` | the neighbour graph behind the UMAP and the clusters |
 | `uns['pipeline']` | the settings and software versions of the run |
@@ -142,46 +144,35 @@ Add `-n --stats` to only list the files and their total size.
 
 ## What each step does
 
-**2_scrnaseq.** STARsolo aligns the reads and counts them per gene.
-Reads in introns are counted too (`GeneFull_Ex50pAS`, the `star_feature` of the mode in `config.yaml`).
-Cell calling and UMI counting follow Cell Ranger.
-
-**3_scdownstream.** First, `prepare_scdownstream.py` estimates for each sample how many cells and droplets CellBender should expect.
-Then nf-core/scdownstream runs on each sample:
-
-1. CellBender decides which barcodes are cells (on a GPU).
-2. decontX removes ambient RNA.
-3. Cells that fail the QC thresholds of `config.yaml` are removed.
-4. scDblFinder finds doublets, and they are removed.
-
-After that the samples are merged and normalised (log1p).
-PCA uses the 4000 most informative genes (highest binomial deviance).
-The neighbour graph, the UMAP and the Leiden clusters use the first 30 PCs.
-
-**4_cellassign.** CellAssign gives every cell one of the cell types of the marker file (`marker_genes` in `config.yaml`).
-It is fitted five times and the best fit is kept.
-
-**4_velocity_decontx.** Runs only with `run_velocyto: true`.
-A second STARsolo run counts spliced and unspliced reads, and decontX corrects them.
-
-**5_finalize.** Collects everything in the final h5ad and gives scdownstream's keys shorter names.
+| Step | What it does | Settings in `config.yaml` |
+|---|---|---|
+| 2_scrnaseq | STARsolo aligns the reads and counts them per gene and cell, intronic reads included | `star_feature` of the mode, `scrnaseq_params` |
+| 2_fastq_screen | FastQ Screen maps 100 000 reads of each FASTQ to other genomes to find contamination | `run_fastq_screen`, `fastq_screen_genomes` |
+| 3_scdownstream | nf-core/scdownstream calls cells, removes ambient RNA and doublets, filters, labels and clusters the cells | `qc`, `scdownstream_params`, `cell_types` |
+| 4_cellassign | CellAssign assigns a cell type from the marker file to every cell | `cell_types: cellassign` |
+| 4_velocity_decontx | a second STARsolo run counts spliced and unspliced reads, decontX corrects them | `run_velocyto` |
+| 5_finalize | collects everything in `merged.h5ad` and scores the stress genes | `cell_types: main`, `stress_genes` |
+| 6_qc_report | MultiQC report: what each step did to every sample, sex check, hidden batches, UMAPs, cell type shares | `qc_report`, `sex_genes`, `contaminant_genome` |
 
 ## Files
 
 ```
 preprocessing/
-├── config.yaml               reference, Slurm, QC and mode settings, metadata columns, markers
+├── config.yaml               all settings of a run, grouped by step
 ├── run_pipeline.py           starts one run
 ├── 1_curate/                 curate_samples.py
-├── 2_scrnaseq/               scrnaseq.config, params.yaml
-├── 3_scdownstream/           prepare_scdownstream.py, cellbender_priors.py, scdownstream.config, params.yaml
+├── 2_scrnaseq/               scrnaseq.config
+├── 2_fastq_screen/           screen_reads.py
+├── 3_scdownstream/           prepare_scdownstream.py, cellbender_priors.py, scdownstream.config
 ├── 4_cellassign/             cellassign.py, marker_gene_sets/
 ├── 4_velocity_decontx/       velocity_decontx.py, velocity_decontx.R
-└── 5_finalize/               finalize_adata.py
+├── 5_finalize/               finalize_adata.py
+└── 6_qc_report/              qc_report.py, which imports sample_qc.py, sample_similarity.py, multiqc_parts.py
 ```
 
-The number of a step folder is its order. The two steps 4 run at the same time.
-The `params.yaml` of a step holds the nf-core parameters that are the same for every run.
+The number of a step folder is its order. Steps of the same number run at the same time.
+The `.config` files of steps 2 and 3 hold the Slurm and container settings of the Nextflow tasks;
+their nf-core parameters are `scrnaseq_params` and `scdownstream_params` in `config.yaml`.
 
 ## Good to know
 
@@ -205,7 +196,7 @@ You can change the thresholds under `qc` and `modes` in `config.yaml`.
 
 **CellAssign has no "unknown" type.**
 Every cell gets one of the cell types of the marker file, even if its real type is not listed.
-So list every cell type you expect, and look at `cell_type_probability` before you trust a label.
+So list every cell type you expect, and look at `cellassign_probability` before you trust a label.
 If none of the other four fits agrees with the best one, `slurm_logs/cellassign_*.log` has a warning.
 
 **Velocyto is off by default.**
