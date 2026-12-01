@@ -133,7 +133,6 @@ def list_files(fastq_dir, gse_runs, original_names, chemistries):
             file_rows.append(row)
     files = pd.DataFrame(file_rows).merge(gse_runs, on="run_accession")
 
-    # raises KeyError if NCBI returned no names for a run
     files["original_names"] = [original_names[run] for run in files["run_accession"]]
 
     # Some authors uploaded R1 and R2 as separate runs of one file each; such files are matched by equal read count.

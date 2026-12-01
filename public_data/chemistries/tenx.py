@@ -55,7 +55,6 @@ def profile(sequences):
     read_barcodes = [sequence[:CB_LENGTH] for sequence in sequences]
     whitelist_shares = {}
     for protocol, whitelist in whitelists().items():
-        # True for each read whose barcode is in the whitelist; True counts as 1 in sum()
         is_in_whitelist = [barcode in whitelist for barcode in read_barcodes]
         whitelist_shares[protocol] = sum(is_in_whitelist) / len(sequences)
     protocol = max(whitelist_shares, key=whitelist_shares.get)
