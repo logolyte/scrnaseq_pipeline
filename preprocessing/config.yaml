@@ -8,12 +8,14 @@ cache_dir: TODO                         # folder for Nextflow, container images 
 species: mouse                          # mouse or human. Must match the reference genome
 by_species:                             # gene lists and genomes of each species
   mouse:                                # must match a value of species
-    stress_genes: []                    # dissociation stress genes for obs stress_score. Empty - no score
+    stress_genes:                       # dissociation stress genes for obs stress_score. Empty - no score
+      [Fos, Egr1, Zfp36, Jun, Btg2, Dusp1, Junb, Nfkbiz, Fosb, Ppp1r15a, Hspa1a, Ier3, Ier2, Nr4a1, Atf3, Cebpb,
+       Hspa1b, Ier5, Ifrd1, Klf4, Per1, Serpine1, Socs3]
     sex_genes: {female: [Xist], male: [Ddx3y, Eif2s3y, Kdm5d, Uty]}  # genes for the sex check
     contaminant_genome: Human           # FastQ Screen genome whose reads mean contamination
   human:                                # must match a value of species
     stress_genes: []                    # dissociation stress genes for obs stress_score. Empty - no score
-    sex_genes: {female: [XIST], male: [RPS4Y1, DDX3Y, KDM5D, UTY, EIF1AY]}  # genes for the sex check
+    sex_genes: {female: [], male: []}   # genes for the sex check
     contaminant_genome: Mouse           # FastQ Screen genome whose reads mean contamination
 
 # ───────────── 1. curate ─────────────
@@ -42,8 +44,7 @@ scrnaseq_params:                        # nf-core/scrnaseq params. Later steps r
 # ───────────── 2. fastq_screen ─────────────
 run_fastq_screen: true                  # true or false
 
-fastq_screen_genomes:                   # genomes to map the reads to. DATABASE names in fastq_screen.conf
-  [Human, Mouse, Rat, Drosophila, Worm, Yeast, Arabidopsis, Ecoli, rRNA, MT, PhiX, Lambda, Vectors, Adapters]
+fastq_screen_genomes: [Human, Mouse]    # genomes to map the reads to. DATABASE names in fastq_screen.conf
 
 # ───────────── 3. scdownstream ─────────────
 qc:                                     # cell and gene filters of each sample
@@ -76,8 +77,8 @@ scdownstream_params:                    # nf-core/scdownstream params. Later ste
 # ───────────── 4. cell types ─────────────
 cell_types:                             # cell type methods. Empty - the method does not run
   cellassign: 4_cellassign/marker_gene_sets/mouse_glomerulus.yaml  # marker gene YAML, relative to preprocessing/
-  celltypist: []                        # CellTypist model names or paths to .pkl files
-  singler: []                           # celldex references as {id, label, reference, version}
+  celltypist: []                        # paths to CellTypist .pkl models
+  singler: []                           # SingleR references as {id, label, reference: path to .tar}
   main: cellassign                      # method whose labels are copied to obs cell_type
 
 # ───────────── 4. velocity_decontx ─────────────

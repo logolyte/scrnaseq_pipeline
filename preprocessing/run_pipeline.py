@@ -136,7 +136,6 @@ def main():
         scdownstream_params["celldex_reference"] = str(celldex_references)
     write_params(outdir / "scdownstream", config["scdownstream_params"], scdownstream_params)
     if cell_types["singler"]:
-        # e.g. id,label,reference,version / hpca,label.main,hpca,2024-02-26
         pd.DataFrame(cell_types["singler"]).to_csv(celldex_references, index=False)
     command = nextflow_command(SCDOWNSTREAM, scdownstream_dir / "scdownstream.config")
     scdownstream_job = submit("scdownstream", command, outdir / "scdownstream", [prepare_job], outdir)
