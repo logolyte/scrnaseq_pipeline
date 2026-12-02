@@ -132,6 +132,9 @@ def main():
     for variable in ["NXF_HOME", "NXF_SINGULARITY_CACHEDIR", "APPTAINER_CACHEDIR"]:
         Path(os.environ[variable]).mkdir(parents=True, exist_ok=True)
     (outdir / "slurm_logs").mkdir(exist_ok=True)
+    # scrnaseq and velocyto start together and would download the same pipeline at once
+    for pipeline in [SCRNASEQ, SCDOWNSTREAM]:
+        subprocess.run(["nextflow", "pull", *pipeline.split()], check=True)
 
     # config['reference'] holds the params fasta, gtf and star_index
     scrnaseq_params = config["scrnaseq_params"] | config["reference"] | {
